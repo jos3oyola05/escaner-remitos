@@ -69,9 +69,24 @@ summary { cursor: pointer; }
 const byId = id => document.getElementById(id);
 const items = byId('items');
 const status = byId('status');
-let photo;
 let previewUrl;
 let worker;
+
+async function preparePhoto(url) {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const scale = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('No se pudo preparar la imagen.');
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
 
 function addItem({ code = '', description = '', quantity = '' } = {}) {
   const row = byId('item').content.firstElementChild.cloneNode(true);
@@ -141,7 +156,6 @@ for (const [button, input] of [['take', 'camera'], ['pick', 'gallery']]) {
     const file = event.target.files[0];
     event.target.value = '';
     if (!file) return;
-    photo = file;
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = URL.createObjectURL(file);
     byId('preview').src = previewUrl;
@@ -159,16 +173,23 @@ byId('read').onclick = async () => {
   const controls = ['read', 'take', 'pick', 'number', 'add'].map(byId);
   controls.push(...byId('review').querySelectorAll('button, input'));
   controls.forEach(control => { control.disabled = true; });
-  status.textContent = 'Cargando el lector de imágenes…';
+  let stage = 'preparar la imagen';
+  status.textContent = 'Preparando la imagen…';
   try {
-    if (!window.Tesseract) throw new Error('OCR no disponible');
+    const image = await preparePhoto(previewUrl);
+    stage = 'cargar el lector de español';
+    status.textContent = 'Cargando el lector de español…';
+    if (!window.Tesseract) throw new Error('El motor OCR no se descargó.');
     worker ??= await Tesseract.createWorker('spa', 1, {
+      workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
+      langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/spa/4.0.0_best_int',
       logger: ({ status: stage, progress }) => {
         if (stage === 'recognizing text') status.textContent = `Leyendo remito… ${Math.round(progress * 100)} %`;
       }
     });
+    stage = 'reconocer el texto';
     await worker.setParameters({ preserve_interword_spaces: '1' });
-    const { data } = await worker.recognize(photo);
+    const { data } = await worker.recognize(image);
     const { number, delivery, products } = parseReceipt(data.text);
     byId('raw').value = data.text;
     byId('source').hidden = false;
@@ -177,13 +198,15 @@ byId('read').onclick = async () => {
     items.replaceChildren();
     if (products.length) products.forEach(addItem);
     else addItem();
-    status.textContent = products.length
+    status.textContent = !data.text.trim()
+      ? 'La imagen abrió, pero no se encontró texto legible. Probá con una foto más cerca y con buena luz.'
+      : products.length
       ? `${products.length} renglones sugeridos. Comparalos con la foto antes de confirmar.`
       : 'No se detectaron renglones completos. Consultá el texto leído y completá los campos.';
   } catch (error) {
     if (worker) worker.terminate().catch(() => {});
     worker = undefined;
-    status.textContent = 'No se pudo leer la imagen. Probá con otra foto JPG o PNG y verificá tu conexión.';
+    status.textContent = `No se pudo ${stage}. ${error?.message || String(error)}`;
   } finally {
     controls.forEach(control => { control.disabled = false; });
   }
