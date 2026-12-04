@@ -19,6 +19,7 @@ label { display: block; font-weight: 600; }
 input, textarea { width: 100%; padding: .65rem; border: 1px solid #859b95; border-radius: .4rem; font: inherit; margin-top: .3rem; }
 img { display: block; max-width: 100%; max-height: 55vh; margin: 1rem auto; object-fit: contain; }
 .row { display: grid; grid-template-columns: 1fr 2fr .75fr auto; gap: .6rem; align-items: end; margin: 1rem 0; }
+.row > label { min-width: 0; }
 @media (max-width: 600px) { .row { grid-template-columns: 1fr 1fr; } .description { grid-column: 1 / -1; grid-row: 2; } }
 summary { cursor: pointer; }
 #status { min-height: 1.5em; margin-bottom: 0; }
@@ -46,6 +47,7 @@ summary { cursor: pointer; }
     <h2 id="review-title">Revisar datos</h2>
     <form id="review">
       <label>Número de remito <input id="number" required></label>
+      <label>Lugar de entrega <input id="delivery" required></label>
       <div id="items"></div>
       <div class="actions">
         <button type="button" id="add">Agregar producto</button>
@@ -57,7 +59,7 @@ summary { cursor: pointer; }
 </main>
 <template id="item">
   <div class="row">
-    <label>Código <input name="code"></label>
+    <label>Artículo <input name="code" required></label>
     <label class="description">Descripción <input name="description" required></label>
     <label>Cantidad <input name="quantity" type="number" min="1" step="1" required></label>
     <button type="button" aria-label="Quitar producto">Quitar</button>
@@ -83,13 +85,54 @@ function addItem({ code = '', description = '', quantity = '' } = {}) {
 function parseReceipt(text) {
   const number = text.match(/\bremito\s*(?:n(?:ro|[úu]mero)?\s*[.°º#:]?\s*)?[:#]?\s*(\d+(?:\s*[-/]\s*\d+)?)/i)?.[1];
   const products = [];
-  for (const line of text.split(/\r?\n/)) {
+  const lines = text.split(/\r?\n/);
+  const mabeHeader = lines.findIndex(line => /\bpos\.?\s+art[íi]culo\s+descripci[oó]n\b.*\bcantidad\b/i.test(line));
+  if (mabeHeader !== -1) {
+    for (const line of lines.slice(mabeHeader + 1)) {
+      if (/^\s*(?:instrucciones|cantidad de bultos|transportista)\b/i.test(line)) break;
+      const match = line.trim().match(/^\d+\s+([\w./-]+)\s+(.+?)\s+(\d{1,6})(?:[.,]0+)?\s+unidad(?:es)?\b(?:\s+[\d\s]+)?$/i);
+      if (match && Number(match[3]) > 0) {
+        products.push({ code: match[1], description: match[2], quantity: match[3] });
+      }
+    }
+  }
+  let delivery = text.match(/^\s*(?:lugar de entrega|domicilio de entrega|direcci[oó]n de entrega|entregado en|entrega en|destino)\s*[:\-]\s*([^\r\n]+)/im)?.[1]?.trim() ?? '';
+  if (!delivery) {
+    const start = lines.findIndex(line => /\bentregar\s+a\s*:/i.test(line));
+    if (start !== -1) {
+      const inline = lines[start].split(/\bentregar\s+a\s*:/i)[1].trim().replace(/^\d+\s*/, '');
+      const details = lines.slice(start + 1, start + 7)
+        .map(line => line.trim().split(/\s{3,}/).at(-1))
+        .filter(line => line && !/^(?:cuit|pos\.|ref\.|ar$)/i.test(line));
+      const street = details.find(line => /^(?:av\.?|avenida|calle|ruta)\s+.+\d/i.test(line));
+      const recipient = inline || details.find(line => /\bS\.?\s*R\.?\s*L\.?(?:\s|$)/i.test(line)) || '';
+      delivery = [recipient, street].filter(Boolean).join(' — ');
+    }
+  }
+  if (mabeHeader !== -1) return { number: number?.replace(/\s/g, '') ?? '', delivery, products };
+  let quantityFirst = false;
+  for (const line of lines) {
+    if (/\bcant(?:idad)?\.?\s+(?:art[íi]culo|c[oó]digo)\s+descripci[oó]n/i.test(line)) {
+      quantityFirst = true;
+      continue;
+    }
+    if (/\b(?:art[íi]culo|c[oó]digo)\s+descripci[oó]n\s+cant/i.test(line)) {
+      quantityFirst = false;
+      continue;
+    }
+    if (quantityFirst) {
+      const match = line.trim().match(/^(\d{1,6})\s+([\w./-]+)\s+(.+)$/);
+      if (match && Number(match[1]) > 0) {
+        products.push({ code: match[2], description: match[3], quantity: match[1] });
+      }
+      continue;
+    }
     const match = line.trim().match(/^([\w./-]+)\s+(.+?)\s+(\d{1,6})(?:\s*(?:u|un|uds?))?$/i);
     if (!match || !/\d/.test(match[1]) || Number(match[3]) < 1) continue;
     if (/^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}$/.test(match[1])) continue;
     products.push({ code: match[1], description: match[2], quantity: match[3] });
   }
-  return { number: number?.replace(/\s/g, '') ?? '', products };
+  return { number: number?.replace(/\s/g, '') ?? '', delivery, products };
 }
 
 for (const [button, input] of [['take', 'camera'], ['pick', 'gallery']]) {
@@ -111,7 +154,7 @@ for (const [button, input] of [['take', 'camera'], ['pick', 'gallery']]) {
 }
 
 byId('read').onclick = async () => {
-  const hasEdits = byId('number').value || [...items.querySelectorAll('input')].some(input => input.value);
+  const hasEdits = [...byId('review').querySelectorAll('input')].some(input => input.value);
   if (hasEdits && !confirm('¿Reemplazar los datos de la revisión con una nueva lectura?')) return;
   const controls = ['read', 'take', 'pick', 'number', 'add'].map(byId);
   controls.push(...byId('review').querySelectorAll('button, input'));
@@ -124,11 +167,13 @@ byId('read').onclick = async () => {
         if (stage === 'recognizing text') status.textContent = `Leyendo remito… ${Math.round(progress * 100)} %`;
       }
     });
+    await worker.setParameters({ preserve_interword_spaces: '1' });
     const { data } = await worker.recognize(photo);
-    const { number, products } = parseReceipt(data.text);
+    const { number, delivery, products } = parseReceipt(data.text);
     byId('raw').value = data.text;
     byId('source').hidden = false;
     byId('number').value = number;
+    byId('delivery').value = delivery;
     items.replaceChildren();
     if (products.length) products.forEach(addItem);
     else addItem();
@@ -148,16 +193,17 @@ byId('add').onclick = () => addItem();
 byId('review').onsubmit = event => {
   event.preventDefault();
   const number = byId('number').value.trim();
+  const delivery = byId('delivery').value.trim();
   const products = [...items.children].map(row => ({
-    codigo: row.querySelector('[name=code]').value.trim(),
+    articulo: row.querySelector('[name=code]').value.trim(),
     descripcion: row.querySelector('[name=description]').value.trim(),
     cantidad: Number(row.querySelector('[name=quantity]').value)
   }));
-  if (!number || !products.length || products.some(product => !product.descripcion)) {
-    byId('result').textContent = 'Completá el número de remito y agregá al menos un producto con descripción y cantidad.';
+  if (!number || !delivery || !products.length || products.some(product => !product.articulo || !product.descripcion)) {
+    byId('result').textContent = 'Completá el número de remito y el lugar de entrega. Agregá al menos un producto con artículo, descripción y cantidad.';
     return;
   }
-  const blob = new Blob([JSON.stringify({ remito: number, productos: products }, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ remito: number, lugar_entrega: delivery, productos: products }, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
